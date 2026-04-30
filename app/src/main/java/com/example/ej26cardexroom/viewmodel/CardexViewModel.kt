@@ -13,6 +13,8 @@ import com.example.ej26cardexroom.data.local.MateriaEntity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -37,8 +39,11 @@ class CardexViewModel(
     var editandoId by mutableStateOf<Int?>(null)
         private set
 
-    private val modoFiltro = MutableStateFlow(ModoFiltro.TODOS)
-    private val semestreFiltro = MutableStateFlow<Int?>(null)
+    // FIX 1: Renombrar a privado con prefijo _ y exponer como StateFlow público
+    private val _modoFiltro = MutableStateFlow(ModoFiltro.TODOS)
+    val modoFiltro: StateFlow<ModoFiltro> = _modoFiltro.asStateFlow()
+
+    private val _semestreFiltro = MutableStateFlow<Int?>(null)
 
     val materias: StateFlow<List<MateriaEntity>> = repository.materias.stateIn(
         viewModelScope,
@@ -52,9 +57,12 @@ class CardexViewModel(
         emptyList()
     )
 
+    // FIX 4: Usar combine para que registros reaccione TANTO a modoFiltro como a semestreFiltro
     val registros: StateFlow<List<CardexDetalle>> =
-        semestreFiltro.flatMapLatest { semestre ->
-            if (modoFiltro.value == ModoFiltro.POR_SEMESTRE && semestre != null) {
+        combine(_modoFiltro, _semestreFiltro) { modo, semestre ->
+            Pair(modo, semestre)
+        }.flatMapLatest { (modo, semestre) ->
+            if (modo == ModoFiltro.POR_SEMESTRE && semestre != null) {
                 repository.getRegistrosBySemestre(semestre)
             } else {
                 repository.getRegistros()
@@ -70,6 +78,20 @@ class CardexViewModel(
         SharingStarted.WhileSubscribed(5000),
         0
     )
+
+    // FIX 2: Agregar creditosFiltrados que la UI usa en ResumenCard
+    val creditosFiltrados: StateFlow<Int> =
+        combine(_modoFiltro, materiasFaltantes, registros) { modo, faltantes, regs ->
+            when (modo) {
+                ModoFiltro.FALTANTES -> faltantes.sumOf { it.creditos }
+                ModoFiltro.POR_SEMESTRE -> regs.sumOf { it.creditos }
+                ModoFiltro.TODOS -> 0
+            }
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            0
+        )
 
     val promedio: StateFlow<Double> = repository.promedio.stateIn(
         viewModelScope,
@@ -87,14 +109,13 @@ class CardexViewModel(
         materiaSeleccionada = materia
     }
 
+    // FIX 1 (continuación): actualizar el campo privado
     fun setModoFiltro(modo: ModoFiltro) {
-        modoFiltro.value = modo
+        _modoFiltro.value = modo
     }
 
-    fun getModoFiltro(): ModoFiltro = modoFiltro.value
-
     fun setSemestreFiltro(valor: String) {
-        semestreFiltro.value = valor.toIntOrNull()
+        _semestreFiltro.value = valor.toIntOrNull()
     }
 
     fun limpiarFormulario() {
